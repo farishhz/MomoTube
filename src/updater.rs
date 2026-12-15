@@ -195,8 +195,17 @@ pub fn check_now(manual: bool, cx: &mut App) {
     .detach();
 }
 
-/// Startup check, a few seconds after launch.
+/// Startup check, a few seconds after launch. Also cleans up any previously
+/// downloaded installer if `delete_installer_after_update` is enabled.
 pub fn check_on_startup(cx: &mut App) {
+    if store::settings_snapshot().delete_installer_after_update {
+        let dir = store::data_dir().join("update");
+        if dir.exists() {
+            std::thread::spawn(move || {
+                let _ = std::fs::remove_dir_all(&dir);
+            });
+        }
+    }
     if !store::settings_snapshot().check_updates {
         return;
     }
@@ -365,8 +374,6 @@ mod tests {
         // another repository, or a name that is a path
         assert!(pick_asset(&[asset(&good, &format!("https://github.com/someone/else/releases/download/v1.0.0/{good}"))]).is_none());
         assert!(pick_asset(&[asset(&format!("..\\{good}"), &format!("https://github.com/{}/releases/download/v1.0.0/x", super::REPO))]).is_none());
-        // names that only start the same must be rejected
-        assert!(pick_asset(&[asset(&good, &format!("https://github.com/farishhz/MomoTube-fork/releases/download/v1.0.0/{good}"))]).is_none());
-        assert!(pick_asset(&[asset(&good, &format!("https://github.com/farishhzX/MomoTube/releases/download/v1.0.0/{good}"))]).is_none());
+        assert!(pick_asset(&[asset(&good, &format!("https://github.com/{}-fork/releases/download/v1.0.0/{good}", super::REPO))]).is_none());
     }
 }

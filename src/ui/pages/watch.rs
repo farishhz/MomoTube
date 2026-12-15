@@ -5,11 +5,12 @@ use crate::api::services::{self, Votes};
 use crate::api::types::*;
 use crate::player::controller::{Player, PlayerEvent, player};
 use crate::store;
-use crate::ui::app::{Route, UiState, navigate, open_menu};
+use crate::ui::app::{Route, UiState, navigate, open_in_new_tab, open_menu};
 use crate::ui::cards::*;
 use crate::ui::widgets::*;
 use crate::ui::*;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -58,6 +59,10 @@ pub struct WatchPage {
     comment_sort_new: bool,
     /// "Timed" view: comments that mention a timestamp, shown once playback reaches it
     comment_timed: bool,
+    /// narrow window: the comments are folded into a card above Up Next until opened (#505)
+    comments_open: bool,
+    /// the last layout was one column
+    narrow: bool,
     /// While the timed view is open: refreshes it as playback moves and loads more
     /// comments to find timestamped ones. Dropped (stopped) when the view closes.
     timed_ticker: Option<Task<()>>,
@@ -73,6 +78,7 @@ pub struct WatchPage {
     queue_scrolled_to: Option<usize>,
     queue_scroll_pending: bool,
     chat: Option<LiveChat>,
+    fullscreen_chat: bool,
     /// repaints the chapters panel when playback moves into another chapter
     chapters_ticker: Option<Task<()>>,
     chapters_shown: Option<usize>,
@@ -104,12 +110,38 @@ fn jump_to(t: f64, window: &mut Window, cx: &mut App) {
 }
 
 impl WatchPage {
+    /// Live tests: (one column, comments open, comments loaded, related loaded).
+    #[cfg(test)]
+    pub(crate) fn narrow_state(&self) -> (bool, bool, usize, usize) {
+        let comments = match &self.comments { Some(Load::Ready(c)) => c.comments.len(), _ => 0 };
+        (self.narrow, self.comments_open, comments, self.info.ready().map(|w| w.related.len()).unwrap_or(0))
+    }
+
+    /// Live tests: scrolls the page to its bottom.
+    #[cfg(test)]
+    pub(crate) fn scroll_to_bottom(&self) {
+        let max = self.scroll.max_offset();
+        self.scroll.set_offset(point(px(0.), -max.y));
+    }
+
+    /// Live tests: the chat list's viewport and how far it can scroll, once it has messages.
+    #[cfg(test)]
+    pub(crate) fn chat_layout(&self) -> Option<(Bounds<Pixels>, Point<Pixels>, usize, Pixels)> {
+        let chat = self.chat.as_ref()?;
+        (!chat.messages.is_empty()).then(|| (chat.scroll.bounds(), chat.scroll.max_offset(), chat.messages.len(), chat.scroll.offset().y))
+    }
+
     pub fn new(id: String, playlist_id: Option<String>, start: Option<f64>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let pl = player(cx);
         let sub = cx.subscribe(&pl, |this: &mut Self, _, ev: &PlayerEvent, cx| {
             match ev {
                 PlayerEvent::Ended => this.on_ended(cx),
                 PlayerEvent::QueueChanged => cx.notify(),
+                PlayerEvent::Feedback => {
+                    if crate::ui::music::on(cx) && !crate::ui::music::state(cx).video {
+                        cx.notify();
+                    }
+                }
                 // Re-rendering the page lays out every comment, queue row and related
                 // video again, so only do it when the glow is actually shown (#307, #332)
                 PlayerEvent::Ambient => {
@@ -172,6 +204,8 @@ impl WatchPage {
             sending_reactions: HashSet::new(),
             comment_sort_new: false,
             comment_timed: false,
+            comments_open: false,
+            narrow: false,
             timed_ticker: None,
             timed_shown: 0,
             replies: HashMap::new(),
@@ -182,6 +216,7 @@ impl WatchPage {
             queue_scrolled_to,
             queue_scroll_pending: false,
             chat: None,
+            fullscreen_chat: false,
             chapters_ticker: None,
             chapters_shown: None,
             _sub: sub,
@@ -199,8 +234,14 @@ impl WatchPage {
     }
 
     fn make_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let signed_in = crate::api::auth::signed_in();
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(translate(if signed_in { "Chat…" } else { "Sign in to chat" })));
+        let placeholder = if crate::incognito::active() {
+            "Turn off Incognito to chat"
+        } else if crate::api::auth::signed_in() || crate::api::web::connected() {
+            "Chat…"
+        } else {
+            "Sign in to chat"
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(translate(placeholder)));
         let sub = cx.subscribe_in(&input, window, |this: &mut Self, st, ev: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = ev {
                 let text = st.read(cx).value().to_string();
@@ -294,7 +335,7 @@ impl WatchPage {
         if text.is_empty() {
             return;
         }
-        if !crate::api::auth::signed_in() {
+        if !crate::api::auth::signed_in() && !crate::api::web::connected() {
             toast(cx, translate("Sign in to chat"));
             return;
         }
@@ -322,7 +363,7 @@ impl WatchPage {
         .detach();
     }
 
-    fn render_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_chat(&mut self, height: Option<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let live = self.info.ready().map(|w| w.live_chat.is_some()).unwrap_or(false);
         let p = pal(cx);
         let chat = self.chat.as_ref()?;
@@ -363,11 +404,30 @@ impl WatchPage {
                         cx.notify();
                     })),
             );
-        let mut panel = div().flex().flex_col().mb_4().rounded_xl().border_1().border_color(p.border).overflow_hidden().child(header);
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .mb_4()
+            .rounded_xl()
+            .border_1()
+            .border_color(p.border)
+            .overflow_hidden()
+            .when(!chat.hidden, |d| d.when_some(height, |d, h| d.flex_none().h(h)))
+            .child(header);
         if chat.hidden {
             return Some(panel.into_any_element());
         }
-        let mut list = div().id("chat-list").h(px(440.)).overflow_y_scroll().track_scroll(&chat.scroll).flex().flex_col().gap_1().px_3().py_2();
+        let mut list = div()
+            .id("chat-list")
+            .when(height.is_some(), |d| d.flex_1().min_h_0())
+            .when(height.is_none(), |d| d.h(px(440.)))
+            .overflow_y_scroll()
+            .track_scroll(&chat.scroll)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_3()
+            .py_2();
         if chat.messages.is_empty() {
             let status = chat.error.as_deref().unwrap_or("Loading chat…");
             list = list.child(div().py_6().flex().justify_center().text_sm().text_color(p.text2).child(translate(status).to_string()));
@@ -412,8 +472,15 @@ impl WatchPage {
         if let (Some(e), false) = (&chat.error, chat.messages.is_empty()) {
             list = list.child(div().py_2().text_xs().text_color(p.text3).child(translate(e).to_string()));
         }
-        let signed_in = crate::api::auth::signed_in();
-        localize_placeholder(&chat.input, if signed_in { "Chat…" } else { "Sign in to chat" }, window, cx);
+        let signed_in = crate::api::auth::signed_in() || crate::api::web::connected();
+        let chat_placeholder = if crate::incognito::active() {
+            "Turn off Incognito to chat"
+        } else if signed_in {
+            "Chat…"
+        } else {
+            "Sign in to chat"
+        };
+        localize_placeholder(&chat.input, chat_placeholder, window, cx);
         let input_row = div()
             .flex()
             .items_center()
@@ -431,7 +498,11 @@ impl WatchPage {
                     }
                 })))
             });
-        panel = panel.child(nested_scroll("chat-wrap", list)).child(input_row);
+        // Beside the player the panel is as tall as it, so the wrapper must take the room
+        // left between the header and the input (flex, shrinkable): as a plain block it
+        // grew to every message, the list never scrolled and pushed the input away (#529).
+        let wrap = nested_scroll("chat-wrap", list).when(height.is_some(), |d| d.flex().flex_col().flex_1().min_h_0());
+        panel = panel.child(wrap).child(input_row);
         Some(panel.into_any_element())
     }
 
@@ -729,6 +800,7 @@ impl WatchPage {
         let ratio = like_n.zip(dislike_n).filter(|(l, d)| l + d > 0).map(|(l, d)| l as f32 / (l + d) as f32);
         let video_item = player(cx).read(cx).video.clone().unwrap_or_else(|| VideoItem { id: w.id.clone(), title: w.title.clone(), ..Default::default() });
         let cid = w.channel.id.clone();
+        let ch_route = Route::Channel(cid.clone());
         let title = if s.dearrow_titles {
             services::branding_cached(&w.id).flatten().and_then(|b| b.title).unwrap_or(w.title.clone())
         } else {
@@ -739,8 +811,7 @@ impl WatchPage {
         let v_more = video_item.clone();
         let share_id = w.id.clone();
         let channel = w.channel.clone();
-        let ch_name_copy = w.channel.name.clone();
-        let ch_id_copy = w.channel.id.clone();
+        let ch_menu = w.channel.clone();
         div()
             .flex()
             .flex_col()
@@ -766,6 +837,7 @@ impl WatchPage {
                                     .items_center()
                                     .gap_3()
                                     .cursor_pointer()
+                                    .on_aux_click(middle_click_tab(ch_route.clone()))
                                     .on_click(move |_, window, cx| {
                                         if has_text_selection(window, cx) {
                                             return;
@@ -774,16 +846,8 @@ impl WatchPage {
                                     })
                                     .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, window, cx| {
                                         cx.stop_propagation();
-                                        let name = ch_name_copy.clone();
-                                        let id = ch_id_copy.clone();
-                                        let items = vec![
-                                            crate::ui::app::MenuItem::new("copy", translate("Copy channel name"), move |_, cx| {
-                                                copy_text_to_clipboard(name.clone(), cx);
-                                            }),
-                                            crate::ui::app::MenuItem::new("link", translate("Copy channel link"), move |_, cx| {
-                                                copy_to_clipboard(format!("https://www.youtube.com/channel/{id}"), cx);
-                                            }),
-                                        ];
+                                        let subscribed = !crate::incognito::active() && store::is_subscribed(&ch_menu.id);
+                                        let items = channel_menu_items(&ch_menu, subscribed);
                                         open_menu(ev.position, items, window, cx);
                                     })
                                     .child(avatar(w.channel.avatar.as_deref(), px(40.), &w.channel.name, cx))
@@ -881,7 +945,16 @@ impl WatchPage {
                             .child(pill("w-share", Some("share-2"), "Share", cx).on_click(move |_, _, cx| {
                                 copy_to_clipboard(format!("https://youtu.be/{share_id}"), cx)
                             }))
-                            .child(pill("w-dl", Some("download"), "Download", cx).on_click(move |ev, window, cx| {
+                            .child(pill(
+                                "w-dl",
+                                Some(if crate::downloads::video_state(&v_dl.id, cx) == Some(true) { "check" } else { "download" }),
+                                match crate::downloads::video_state(&v_dl.id, cx) {
+                                    Some(true) => "Downloaded",
+                                    Some(false) => "Downloading…",
+                                    None => "Download",
+                                },
+                                cx,
+                            ).on_click(move |ev, window, cx| {
                                 open_menu(ev.position(), download_menu_items(&v_dl, ev.position()), window, cx);
                             }))
                             .child(pill("w-save", Some("bookmark"), "Save", cx).on_click(move |_, window, cx| {
@@ -1282,6 +1355,56 @@ impl WatchPage {
         el
     }
 
+    /// One column (narrow window): the comments as one card, like YouTube's app, so Up
+    /// Next follows the video's details instead of coming after every comment (#505).
+    fn render_comments_card(&mut self, w: &WatchInfo, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        if store::settings_snapshot().hide_comments || (self.comments.is_none() && w.comments_token.is_none()) {
+            return self.render_comments(w, cx);
+        }
+        let ready = match &self.comments {
+            Some(Load::Ready(c)) => Some(c.clone()),
+            _ => None,
+        };
+        let count = ready.as_ref().and_then(|c| c.count_text.clone()).or(w.comment_count_text.clone()).unwrap_or_default();
+        let first = ready.as_ref().and_then(|c| c.comments.first().cloned());
+        div()
+            .id("comments-card")
+            .mt_4()
+            .p_3()
+            .rounded_xl()
+            .bg(p.chip)
+            .cursor_pointer()
+            .hover(move |s| s.bg(p.hover))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_sm().font_weight(FontWeight::BOLD).text_color(p.text).child(translate("Comments").to_string()))
+                    .child(div().text_sm().text_color(p.text2).child(count.replace(" Comments", "").replace(" comments", "")))
+                    .child(div().flex_1())
+                    .child(icon("chevron-down").size_4().text_color(p.text2)),
+            )
+            .child(match first {
+                Some(c) => div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(avatar(c.author_avatar.as_deref(), px(24.), &c.author, cx))
+                    .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.text).child(c.text.replace('\n', " "))),
+                None => div().text_sm().text_color(p.text2).child(if ready.is_some() { translate("No comments yet") } else { translate("Loading…") }.to_string()),
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.comments_open = true;
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
     fn render_comments(&mut self, w: &WatchInfo, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         if store::settings_snapshot().hide_comments {
@@ -1329,7 +1452,14 @@ impl WatchPage {
                                 this.load_comments(t.clone(), false, cx);
                             })))
                         }),
-                ),
+                )
+                // one column: fold them back into their card, Up Next is below
+                .when(self.narrow, |d| {
+                    d.child(div().flex_1()).child(icon_button("comments-fold", "chevron-up", cx).on_click(cx.listener(|this, _, _, cx| {
+                        this.comments_open = false;
+                        cx.notify();
+                    })))
+                }),
         );
         if let Some(editor) = self.comment_editor(None, cx) {
             col = col.child(editor);
@@ -1342,6 +1472,9 @@ impl WatchPage {
                 col = col.child(pill("comment-reload", Some("refresh-cw"), "Reload comments", cx)
                     .on_click(cx.listener(move |this, _, _, cx| this.load_comments(token.clone(), false, cx))));
             }
+        } else if crate::incognito::active() {
+            col = col.child(pill("comment-incognito", Some("incognito"), "Turn off Incognito to post comments", cx)
+                .on_click(|_, _, cx| crate::ui::app::set_incognito(false, cx)));
         } else if !crate::api::web::connected() {
             col = col.child(pill("comment-connect", Some("circle-user"), "Connect to post comments", cx)
                 .on_click(|_, _, cx| crate::ui::app::open_web_sign_in(cx)));
@@ -1561,15 +1694,27 @@ impl WatchPage {
             }
             QueueScrollAction::None => {}
         }
+        let queue_len = queue.len();
         for (i, v) in queue.iter().enumerate() {
             let plc = pl.clone();
             let page = cx.entity().downgrade();
+            let mut extra = Vec::new();
+            if i > 0 {
+                let plm = pl.clone();
+                extra.push(crate::ui::app::MenuItem::new("arrow-up", translate("Move up"), move |_, cx| {
+                    plm.update(cx, |p, cx| p.move_queue_item(i, i - 1, cx));
+                }));
+            }
+            if i + 1 < queue_len {
+                let plm = pl.clone();
+                extra.push(crate::ui::app::MenuItem::new("arrow-down", translate("Move down"), move |_, cx| {
+                    plm.update(cx, |p, cx| p.move_queue_item(i, i + 1, cx));
+                }));
+            }
             // the playing video stays: removing it would leave the queue without a position
-            let extra = if pos == Some(i) {
-                Vec::new()
-            } else {
+            if pos != Some(i) {
                 let plr = pl.clone();
-                vec![crate::ui::app::MenuItem::new("list-x", translate("Remove from queue"), move |_, cx| {
+                extra.push(crate::ui::app::MenuItem::new("list-x", translate("Remove from queue"), move |_, cx| {
                     plr.update(cx, |p, cx| {
                         if i < p.queue.len() {
                             p.queue.remove(i);
@@ -1579,8 +1724,8 @@ impl WatchPage {
                             cx.notify();
                         }
                     })
-                })]
-            };
+                }));
+            }
             list = list.child(
                 div()
                     .flex()
@@ -1607,6 +1752,9 @@ impl WatchPage {
         }
         let plc2 = pl.clone();
         let plc3 = pl.clone();
+        let plc4 = pl.clone();
+        let plc5 = pl.clone();
+        let loop_queue = pl.read(cx).loop_queue;
         Some(
             div()
                 .flex()
@@ -1640,9 +1788,37 @@ impl WatchPage {
                             div()
                                 .flex()
                                 .flex_none()
+                                .child(
+                                    icon_button("q-loop", "repeat", cx)
+                                        .when(loop_queue, |b| b.text_color(p.accent))
+                                        .tooltip(|window, cx| Tooltip::new(translate("Loop playlist")).build(window, cx))
+                                        .on_click(move |_, _, cx| {
+                                            plc5.update(cx, |p, cx| p.toggle_loop_queue(cx));
+                                        }),
+                                )
                                 .child(icon_button("q-shuffle", "shuffle", cx).on_click(move |_, _, cx| {
                                     plc2.update(cx, |p, cx| p.shuffle_queue(cx));
                                 }))
+                                .child(
+                                    icon_button("q-rm-watched", "list-x", cx)
+                                        .tooltip(|window, cx| Tooltip::new(translate("Remove watched")).build(window, cx))
+                                        .on_click(move |_, _, cx| {
+                                            // the history table can be large: read it off the UI thread
+                                            let plc = plc4.clone();
+                                            cx.spawn(async move |cx| {
+                                                let watched = crate::ui::blocking(move || store::watched_ids()).await;
+                                                let _ = cx.update(|cx| {
+                                                    let n = plc.update(cx, |p, cx| p.remove_watched(&watched, cx));
+                                                    if n == 0 {
+                                                        toast(cx, translate("No watched videos in the queue"));
+                                                    } else {
+                                                        toast(cx, tf!("Removed {0} watched videos", n));
+                                                    }
+                                                });
+                                            })
+                                            .detach();
+                                        }),
+                                )
                                 .child(icon_button("q-clear", "x", cx).on_click(move |_, _, cx| {
                                     plc3.update(cx, |p, cx| p.clear_queue(cx));
                                 })),
@@ -1660,14 +1836,14 @@ impl WatchPage {
         let p = pal(cx);
         let ui = *cx.global::<UiState>();
         let m = music::state(cx);
-        let (id, title, channel, queue, pos) = {
+        let (id, title, channel, queue, pos, feedback, feedback_serial) = {
             let r = self.player.read(cx);
             let (id, title, channel) = r
                 .video
                 .as_ref()
                 .map(|v| (v.id.clone(), v.title.clone(), v.channel_name.clone()))
                 .unwrap_or_else(|| (self.id.clone(), String::new(), String::new()));
-            (id, title, channel, r.queue.clone(), r.queue_pos)
+            (id, title, channel, r.queue.clone(), r.queue_pos, r.keyboard_feedback(), r.feedback_serial())
         };
         let width = ui.content_width.max(px(320.));
         // the page area: the window minus the top bar, tab bar (when shown) and music bar
@@ -1705,15 +1881,20 @@ impl WatchPage {
             div().w(w).h(w * (9. / 16.)).rounded_xl().overflow_hidden().bg(black()).child(crate::ui::slot::player_slot(cx)).into_any_element()
         } else {
             let size = art_w.min(art_h).min(px(720.));
+            let pl = self.player.clone();
             div()
                 .id("music-cover")
+                .relative()
                 .size(size)
                 .rounded_xl()
                 .overflow_hidden()
                 .bg(p.surface)
                 .shadow_2xl()
+                .cursor_pointer()
                 .on_scroll(|ev, _, cx| music::scroll_volume(ev, cx))
+                .on_click(move |_, _, cx| pl.update(cx, |p, cx| p.toggle_pause_with_feedback(cx)))
                 .child(music::cover(&id, px(12.)))
+                .children(crate::player::view::feedback_layers(feedback, feedback_serial, None, false))
                 .into_any_element()
         };
         let left = div()
@@ -1928,7 +2109,9 @@ impl Render for WatchPage {
         let theater = settings.theater_mode;
         // infinite scroll: comments, then related
         if near_bottom(&self.scroll, 600.0) {
-            if let Some(Load::Ready(c)) = &self.comments {
+            // folded comments don't load more: Up Next is what's at the bottom then
+            let comments_shown = !self.narrow || self.comments_open;
+            if let (Some(Load::Ready(c)), true) = (&self.comments, comments_shown) {
                 if let (Some(tok), false) = (c.continuation.clone(), self.comments_more_loading) {
                     self.comments_more_loading = true;
                     let t = tok.clone();
@@ -1942,7 +2125,61 @@ impl Render for WatchPage {
             }
         }
         if ui.fullscreen {
-            return div().size_full().bg(black()).child(crate::ui::slot::player_slot(cx)).into_any_element();
+            let has_chat = self.chat.is_some() && self.info.ready().is_some_and(|w| w.live_chat.is_some());
+            if !has_chat {
+                return div().size_full().bg(black()).child(crate::ui::slot::player_slot(cx)).into_any_element();
+            }
+            let chat_open = self.fullscreen_chat;
+            let chat_panel = if chat_open {
+                if let Some(c) = &mut self.chat {
+                    c.hidden = false;
+                }
+                self.render_chat(Some(ui.viewport.height - px(16.)), window, cx)
+            } else {
+                None
+            };
+            return div()
+                .size_full()
+                .bg(black())
+                .flex()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .relative()
+                        .child(crate::ui::slot::player_slot(cx))
+                        .child(
+                            div()
+                                .id("fs-chat-toggle")
+                                .absolute()
+                                .top_3()
+                                .right_3()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .px_3()
+                                .py_1p5()
+                                .rounded_full()
+                                .bg(hsla(0., 0., 0., 0.55))
+                                .border_1()
+                                .border_color(hsla(0., 0., 1., 0.2))
+                                .text_xs()
+                                .text_color(white())
+                                .cursor_pointer()
+                                .hover(|s| s.bg(hsla(0., 0., 0., 0.8)))
+                                .child(icon("message-square").size_3p5().text_color(white()))
+                                .child(translate(if chat_open { "Hide chat" } else { "Live chat" }))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.fullscreen_chat = !this.fullscreen_chat;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .when_some(chat_panel, |d, panel| {
+                    d.child(div().w(px(340.)).h_full().flex_none().bg(p.bg).p_2().child(panel))
+                })
+                .into_any_element();
         }
         if crate::ui::music::on(cx) {
             return self.render_now_playing(cx);
@@ -1951,6 +2188,7 @@ impl Render for WatchPage {
         let avail = vp.width - px(48.);
         let side_w = px(402.);
         let two_col = avail > px(1000.);
+        self.narrow = !two_col;
         // the main column grows with the window, as long as the player still fits
         // below the top bar with the start of the title showing (#230)
         let max_primary = ((vp.height - px(56. + 120.)) * (16. / 9.)).max(px(1280.));
@@ -1968,7 +2206,7 @@ impl Render for WatchPage {
         let primary_info: AnyElement = match (&self.info, &info) {
             (_, Some(w)) => {
                 let i = self.render_info(w, cx);
-                let c = self.render_comments(w, cx);
+                let c = if !two_col && !self.comments_open { self.render_comments_card(w, cx) } else { self.render_comments(w, cx) };
                 div().flex().flex_col().child(i).child(c).into_any_element()
             }
             (Load::Error(e), _) => selectable_text("watch-err", tf!("Could not load video details: {0}", e)).py_4().text_color(p.text2).into_any_element(),
@@ -1976,7 +2214,7 @@ impl Render for WatchPage {
         };
         let chapters_panel = self.render_chapters_panel(cx);
         let queue_panel = self.render_queue_panel(window, cx);
-        let chat_panel = self.render_chat(window, cx);
+        let chat_panel = self.render_chat((two_col && !theater).then_some(player_h), window, cx);
         let related = info.as_ref().map(|w| self.render_related(w, cx));
         let secondary = div()
             .flex()
@@ -2125,6 +2363,10 @@ fn vote_count(n: u64) -> String {
 
 /// Likes / dislikes a video locally and on the signed-in account.
 pub(crate) fn set_rating(id: &str, r: i8, cx: &mut App) {
+    if crate::incognito::active() {
+        toast(cx, translate("Turn off Incognito to like or dislike videos"));
+        return;
+    }
     store::set_rating(id, r);
     if crate::api::auth::signed_in() {
         let id = id.to_string();
@@ -2230,6 +2472,44 @@ mod tests {
     }
 }
 
+fn channel_menu_items(channel: &ChannelItem, subscribed: bool) -> Vec<crate::ui::app::MenuItem> {
+    let mut items = Vec::with_capacity(5);
+    if !channel.id.is_empty() {
+        let open_id = channel.id.clone();
+        items.push(crate::ui::app::MenuItem::new("app-window", translate("Open in new tab"), move |window, cx| {
+            open_in_new_tab(Route::Channel(open_id.clone()), false, window, cx);
+        }));
+    }
+    let name = channel.name.clone();
+    items.push(crate::ui::app::MenuItem::new("copy", translate("Copy channel name"), move |_, cx| {
+        copy_text_to_clipboard(name.clone(), cx);
+    }));
+    if !channel.id.is_empty() {
+        let copy_id = channel.id.clone();
+        items.push(crate::ui::app::MenuItem::new("link", translate("Copy channel link"), move |_, cx| {
+            copy_to_clipboard(format!("https://www.youtube.com/channel/{copy_id}"), cx);
+        }));
+        let yt_id = channel.id.clone();
+        items.push(crate::ui::app::MenuItem::new("globe", translate("Open on YouTube"), move |_, _| {
+            let _ = open::that(format!("https://www.youtube.com/channel/{yt_id}"));
+        }));
+        let sub_ch = channel.clone();
+        let (sub_icon, sub_label) = if subscribed {
+            ("user-minus", translate("Unsubscribe"))
+        } else {
+            ("user-plus", translate("Subscribe"))
+        };
+        items.push(crate::ui::app::MenuItem::new(sub_icon, sub_label, move |_, cx| {
+            if crate::incognito::active() {
+                toast(cx, translate("Turn off Incognito to subscribe to channels"));
+                return;
+            }
+            set_subscribed(&sub_ch, !subscribed, cx);
+        }));
+    }
+    items
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum QueueScrollAction {
     None,
@@ -2317,5 +2597,39 @@ mod queue_merge_tests {
         assert_eq!(queue_scroll_action(Some(50), Some(50), true, false), QueueScrollAction::None);
         // Changing position (e.g. shuffle) scrolls to the new position.
         assert_eq!(queue_scroll_action(Some(12), Some(50), true, false), QueueScrollAction::ScrollTo(11));
+    }
+
+    #[::core::prelude::v1::test]
+    fn channel_context_menu_puts_open_in_new_tab_first() {
+        let ch = ChannelItem { id: "UC123".into(), name: "Example".into(), ..Default::default() };
+        let open_label = translate("Open in new tab");
+        let labels = |subscribed| {
+            channel_menu_items(&ch, subscribed)
+                .into_iter()
+                .map(|i| i.label.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(false), vec![
+            &*open_label,
+            &*translate("Copy channel name"),
+            &*translate("Copy channel link"),
+            &*translate("Open on YouTube"),
+            &*translate("Subscribe"),
+        ]);
+        assert_eq!(labels(true), vec![
+            &*open_label,
+            &*translate("Copy channel name"),
+            &*translate("Copy channel link"),
+            &*translate("Open on YouTube"),
+            &*translate("Unsubscribe"),
+        ]);
+        let nameless = ChannelItem { name: "Example".into(), ..Default::default() };
+        assert_eq!(
+            channel_menu_items(&nameless, false)
+                .into_iter()
+                .map(|i| i.label.to_string())
+                .collect::<Vec<_>>(),
+            vec![&*translate("Copy channel name")],
+        );
     }
 }

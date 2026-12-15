@@ -1,4 +1,4 @@
-//! Lightweight performance counters (enabled with MOMOTUBE_PERF=1), printed every 2 s.
+//! Lightweight performance counters (enabled with FERROTUBE_PERF=1), printed every 2 s.
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;

@@ -93,7 +93,7 @@
       padding: "10px 16px",
       border: "none",
       borderRadius: "999px",
-      background: "#E30A16",
+      background: "#ff0033",
       color: "#fff",
       font: "500 14px/1 Roboto, Arial, sans-serif",
       boxShadow: "0 4px 14px rgba(0,0,0,.35)",

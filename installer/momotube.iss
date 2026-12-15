@@ -1,9 +1,9 @@
 ; MomoTube installer (Inno Setup 6)
-; Build:  ISCC.exe /DAppVersion=1.0.4 installer\momotube.iss
+; Build:  ISCC.exe /DAppVersion=1.0.7 installer\momotube.iss
 ; Needs a release build in target\release and libmpv-2.dll in third_party\mpv.
 
 #ifndef AppVersion
-  #define AppVersion "1.0.4"
+  #define AppVersion "1.0.7"
 #endif
 #define AppName "MomoTube"
 #define AppExe "momotube.exe"

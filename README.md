@@ -9,7 +9,7 @@
 <p align="center">Tonton YouTube tanpa iklan dan tanpa pelacakan langsung di desktop. Dibangun native dengan antarmuka GPU (<b>GPUI</b>) dan pemutar <code>libmpv</code> — ringan, mulus, dilengkapi <b>SponsorBlock</b>, <b>DeArrow</b>, <b>Return YouTube Dislike</b>, Mode Musik, serta langganan lokal tanpa wajib login.</p>
 
 <p align="center">
-  <a href="https://github.com/farishhz/MomoTube/releases/latest"><b>Unduh Desktop v1.0.4</b></a>
+  <a href="https://github.com/farishhz/MomoTube/releases/latest"><b>Unduh Desktop v1.0.7</b></a>
   &nbsp;·&nbsp;
   <a href="#fitur">Fitur Desktop</a>
   &nbsp;·&nbsp;
@@ -51,9 +51,9 @@
 
 MomoTube memutar aliran video dan audio secara langsung lewat **`libmpv`** dan merender seluruh antarmuka di GPU dengan **GPUI** — bukan pembungkus browser Electron yang boros RAM. Karena aliran video diputar langsung, iklan pre-roll, mid-roll, overlay, hingga kartu promosi di Beranda, Pencarian, maupun Shorts tidak pernah dimuat.
 
-* **Kualitas hingga 4K &amp; Hardware Decoding:** Pilih preferensi codec (**AV1**, **VP9**, atau **H.264**), *enhanced bitrate*, pengatur rasio layar ultrawide (`Auto`, `21:9`, `18:9`, `32:9`, `Zoom`, `Stretch`), kontrol kecepatan hingga `2×` tahan tombol `Space`, serta langkah per-frame (`,` / `.`).
-* **Multitasking Nyaman:** Buka video di tab latar belakang (`Ctrl+Klik` / klik tengah), aktifkan **Independent Tab Playback** (hingga 3 tab memutar sekaligus), mode **Theater**, **Picture-in-Picture** mengambang di atas jendela lain, **Minimize to Tray**, serta mode **Audio Only** hemat kuota.
-* **Live Stream &amp; Shorts:** Live chat real-time (Top Chat maupun semua pesan), pemutar vertikal Shorts dengan navigasi cepat &amp; panel komentar lengkap beserta balasan beruntun.
+* **Kualitas hingga 8K &amp; Hardware Decoding:** Pilih preferensi codec (**AV1**, **VP9**, atau **H.264**), label `60fps`/`50fps`, *enhanced bitrate*, **Volume Normalization** otomatis, **A-B Repeat** untuk mengulang bagian video tertentu, pengatur rasio layar ultrawide (`Auto`, `21:9`, `18:9`, `32:9`, `Zoom`, `Stretch`), kontrol kecepatan hingga `2×` tahan tombol `Space`, serta langkah per-frame (`,` / `.`).
+* **Multitasking Nyaman:** Buka video di tab latar belakang (`Ctrl+Klik` / klik tengah), aktifkan **Independent Tab Playback** (hingga 3 tab memutar sekaligus), mode **Theater**, **Picture-in-Picture** mengambang di atas jendela lain, **Minimize to Tray**, opsi hentikan video alih-alih mini-player, serta mode **Audio Only** hemat kuota.
+* **Skala Antarmuka, Incognito &amp; Multi-Akun:** Atur skala antarmuka `50–150%` (`Ctrl` + `+`/`-`/`0`), **Smooth Scrolling**, **Mode Incognito** tanpa perlu logout, serta perpindahan cepat antar-akun langsung dari menu avatar.
 
 ### SponsorBlock, DeArrow &amp; Return YouTube Dislike bawaan
 
@@ -94,7 +94,7 @@ MomoTube memutar aliran video dan audio secara langsung lewat **`libmpv`** dan m
 <a id="android"></a>
 ## MomoTube untuk Android *(Segera Hadir — Upcoming Preview)*
 
-> **Status: Coming Soon / Upcoming Preview** — Versi Android saat ini masih dalam tahap pengembangan dan penyempurnaan akhir (belum dirilis publik). Di bawah ini adalah pratinjau antarmuka yang sedang disiapkan. Saat ini rilis publik tersedia untuk **MomoTube Desktop** di halaman [Releases](https://github.com/farishhz/MomoTube/releases/latest).
+> **Status: Coming Soon / Upcoming Preview** — Versi Android saat ini masih dalam tahap pengembangan dan penyempurnaan akhir (belum dirilis publik). Di bawah ini adalah pratinjau antarmuka yang sedang disiapkan. Saat ini rilis publik tersedia untuk **MomoTube Desktop v1.0.7** di halaman [Releases](https://github.com/farishhz/MomoTube/releases/latest).
 
 <p align="center">
   <img src="docs/media/android-showcase.png" width="900" alt="Pratinjau MomoTube Android (Coming Soon): Beranda OLED, Shorts Instan, Pemutar Native, dan Tab Anda">
@@ -154,10 +154,10 @@ Hasil kompilasi tersedia di `target\release\momotube.exe`. Untuk menjalankannya 
 Pasang [Inno Setup 6](https://jrsoftware.org/isinfo.php), pastikan `third_party\mpv\libmpv-2.dll` dan `third_party\vulkan\vulkan-1.dll` tersedia, lalu jalankan:
 
 ```powershell
-ISCC.exe /DAppVersion=1.0.4 installer\momotube.iss
+ISCC.exe /DAppVersion=1.0.7 installer\momotube.iss
 ```
 
-Installer akan dihasilkan di folder `dist\MomoTube-1.0.4-setup.exe`.
+Installer akan dihasilkan di folder `dist\MomoTube-1.0.7-setup.exe`.
 
 ### Build di Linux (x86_64)
 
@@ -177,7 +177,7 @@ cargo build --release --locked
 | Parameter | Detail |
 |---|---|
 | Nama Aplikasi | **MomoTube** (`momotube`) |
-| Versi | `1.0.4` |
+| Versi | `1.0.7` |
 | Bahasa &amp; UI Engine | Rust (Edition 2024) + GPUI (GPU-accelerated) |
 | Mesin Pemutar Video | `libmpv` (dimuat dinamis saat runtime) |
 | Kompatibilitas OS | Windows 10 / 11 (x64), Linux (x86_64) · *(Android: Segera Hadir)* |

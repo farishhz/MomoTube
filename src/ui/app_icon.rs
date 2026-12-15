@@ -100,6 +100,9 @@ pub fn logo_svg(_accent: u32) -> String {
 
 /// Applies the icon for the current accent everywhere outside the app's own UI.
 pub fn apply(cx: &mut App) {
+    #[cfg(not(windows))]
+    let _ = cx;
+    #[cfg(any(windows, target_os = "linux"))]
     let accent = icon_accent(crate::store::settings_snapshot().accent);
     #[cfg(windows)]
     {
@@ -109,10 +112,7 @@ pub fn apply(cx: &mut App) {
         update_shortcuts(accent);
     }
     #[cfg(target_os = "linux")]
-    {
-        let _ = cx;
-        update_menu_icon(accent);
-    }
+    update_menu_icon(accent);
 }
 
 #[cfg(windows)]
@@ -202,7 +202,15 @@ foreach ($d in $dirs) {{
 /// The user's icon theme folder wins over the system one, so the menu icon can follow the accent.
 #[cfg(target_os = "linux")]
 fn update_menu_icon(accent: u32) {
-    let png = logo_png(accent);
+    let png: &[u8] = match accent {
+        0xFF0033 => include_bytes!("../../assets/accent/ff0033.png"),
+        0xAB47BC => include_bytes!("../../assets/accent/ab47bc.png"),
+        0x3EA6FF => include_bytes!("../../assets/accent/3ea6ff.png"),
+        0x00BFA5 => include_bytes!("../../assets/accent/00bfa5.png"),
+        0x2BA640 => include_bytes!("../../assets/accent/2ba640.png"),
+        0xFFA000 => include_bytes!("../../assets/accent/ffa000.png"),
+        _ => include_bytes!("../../assets/accent/f0307e.png"),
+    };
     let Some(base) = dirs::data_dir() else { return };
     let dir = base.join("icons/hicolor/256x256/apps");
     let path = dir.join("momotube.png");
